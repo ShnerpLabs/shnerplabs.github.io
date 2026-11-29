@@ -1,0 +1,51 @@
+name: Encrypted macOS build
+on:
+  push:
+    branches: ['build/encrypted-macos-station-20261129070726']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and encrypt private output
+        id: build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RECIPIENT: ${{ secrets.MAC_STATION_INPUT_20261129070726 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          ssl="$(brew --prefix openssl@3)/bin/openssl"
+          test -x "$ssl"
+          printf '%s' "$INPUT_RECIPIENT" | "$ssl" base64 -d -A > "$work/input.pem"
+          unset INPUT_RECIPIENT
+          "$ssl" cms -decrypt -binary -inform DER -in input.cms -inkey "$work/input.pem" -out "$work/input.zip" 2>/dev/null
+          rm -f "$work/input.pem"
+          mkdir "$work/output" "$work/project"
+          unzip -q "$work/input.zip" -d "$work/project" >"$work/output/build.log" 2>&1
+          rm -f "$work/input.zip"
+          result=0
+          (cd "$work/project"; bash private-build.sh "$ssl" "$work/output") >>"$work/output/build.log" 2>&1 || result=$?
+          printf '%s\n' "$result" > "$work/output/status"
+          tar -czf "$work/result.tar.gz" -C "$work/output" .
+          "$ssl" cms -encrypt -binary -aes-256-gcm -stream -outform DER -in "$work/result.tar.gz" -out "$GITHUB_WORKSPACE/result.cms" "$GITHUB_WORKSPACE/output-cert.pem"
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-mac-output
+          path: result.cms
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+      - name: Report build status
+        if: steps.build.outputs.result != '0'
+        run: exit 1
