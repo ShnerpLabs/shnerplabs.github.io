@@ -1,9 +1,9 @@
-name: Encrypted macOS build
+name: Regular macOS suite build
 on:
   push:
-    branches: ['build/encrypted-macos-preview-20261202']
+    branches: ['build/online-macos-suite-20261203']
 concurrency:
-  group: macos-preview-release
+  group: regular-macos-suite-build
   cancel-in-progress: false
 permissions:
   contents: write
