@@ -2,6 +2,9 @@ name: Encrypted macOS build
 on:
   push:
     branches: ['build/encrypted-macos-preview-20261202']
+concurrency:
+  group: macos-preview-release
+  cancel-in-progress: false
 permissions:
   contents: write
   actions: read
