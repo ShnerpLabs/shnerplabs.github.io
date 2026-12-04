@@ -1,54 +1,48 @@
-name: Regular macOS suite build
+name: Verify live Music Suite on macOS
 on:
   workflow_dispatch:
-concurrency:
-  group: regular-macos-suite-build
-  cancel-in-progress: false
 permissions:
-  contents: write
-  actions: read
+  contents: read
 jobs:
-  macos:
+  verify:
     runs-on: macos-15
-    timeout-minutes: 180
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          ref: 014c329e1a6a8e8ec9ac6266a64f23ad921be931
-      - name: Build and encrypt private output
-        id: build
+      - name: Update Thumper with the regular installer
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          INPUT_RECIPIENT: ${{ secrets.MAC_PREVIEW_INPUT_20261202 }}
         run: |
           set -euo pipefail
-          umask 077
-          work="$(mktemp -d)"
-          trap 'rm -rf "$work"' EXIT
-          ssl="$(brew --prefix openssl@3)/bin/openssl"
-          test -x "$ssl"
-          printf '%s' "$INPUT_RECIPIENT" | "$ssl" base64 -d -A > "$work/input.pem"
-          unset INPUT_RECIPIENT
-          "$ssl" cms -decrypt -binary -inform DER -in input.cms -inkey "$work/input.pem" -out "$work/input.zip" 2>/dev/null
-          rm -f "$work/input.pem"
-          mkdir "$work/output" "$work/project"
-          unzip -q "$work/input.zip" -d "$work/project" >"$work/output/build.log" 2>&1
-          rm -f "$work/input.zip"
-          result=0
-          (cd "$work/project"; bash private-build.sh "$ssl" "$work/output") >>"$work/output/build.log" 2>&1 || result=$?
-          printf '%s\n' "$result" > "$work/output/status"
-          tar -czf "$work/result.tar.gz" -C "$work/output" .
-          "$ssl" cms -encrypt -binary -aes-256-gcm -stream -outform DER -in "$work/result.tar.gz" -out "$GITHUB_WORKSPACE/result.cms" "$GITHUB_WORKSPACE/output-cert.pem"
-          echo "result=$result" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: encrypted-mac-output
-          path: result.cms
-          retention-days: 2
-          compression-level: 0
-          if-no-files-found: error
-      - name: Report build status
-        if: steps.build.outputs.result != '0'
-        run: exit 1
+          workspace="$(mktemp -d)"
+          work="$(cd "$workspace" && pwd -P)"
+          base=https://github.com/ShnerpLabs/shnerplabs.github.io/releases/latest/download
+          curl -fsSL "$base/Shnerp-Labs-Music-Suite-macOS.zip" -o "$work/installer.zip"
+          ditto -x -k "$work/installer.zip" "$work"
+          app="$work/Shnerp Labs Music Suite.app"
+          test ! -e "$app/Contents/Resources/SuiteFeed"
+          codesign --verify --deep --strict "$app"
+          mkdir -p "$work/installed/Thumper.app"
+          curl -fsSL "$base/suite.json" -o "$work/catalog.json"
+          python3 - "$work" <<'PY'
+          import json, sys
+          from pathlib import Path
+          work = Path(sys.argv[1])
+          catalog = json.loads((work/'catalog.json').read_text())
+          installed = work/'installed'
+          memory = dict(
+              folders={'standalone':str(installed)}, formats=[], wanted=['thumper/standalone'],
+              seen=[p['id'] for p in catalog['products']], shortcuts=False,
+              installed={'thumper/standalone':dict(version='1.26.1202.1',path=str(installed/'Thumper.app'))})
+          (work/'installer.json').write_text(json.dumps(memory))
+          PY
+          "$app/Contents/MacOS/Shnerp Labs Music Suite" --memory "$work/installer.json" --press --snapshot "$work/installed.png"
+          python3 - "$work" <<'PY'
+          import json, sys
+          from pathlib import Path
+          work = Path(sys.argv[1])
+          installed=json.loads((work/'installer.json').read_text())['installed']['thumper/standalone']
+          assert installed['version']=='1.26.1203.1', installed
+          assert Path(installed['path']).is_dir(), installed
+          assert (work/'installed.png').is_file()
+          print('The regular installer updated Thumper 1.26.1202.1 to 1.26.1203.1 from the signed live feed.')
+          PY
+          codesign --verify --deep --strict "$work/installed/Thumper.app"
