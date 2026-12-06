@@ -1,0 +1,52 @@
+name: Encrypted Linux ShnerpStation fix
+on:
+  push:
+    branches: ['build/station-fix-20261206b']
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: ubuntu-24.04
+    container: debian:bookworm
+    timeout-minutes: 180
+    steps:
+      - name: Tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git openssl unzip patchelf xvfb xauth libasound2 libpulse0 libfreetype6 libfontconfig1 libx11-6 libxext6 libxrandr2 libxinerama1 libxcursor1 libgl1 libportal1 libpipewire-0.3-0 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 libglib2.0-0 libgtk-3-0 libwebkit2gtk-4.1-0 libcurl4 >/dev/null
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and encrypt private output
+        id: build
+        shell: bash
+        env:
+          INPUT_RECIPIENT: ${{ secrets.MAC_INPUT_20261206S }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          ssl=openssl
+          printf '%s' "$INPUT_RECIPIENT" | "$ssl" base64 -d -A > "$work/input.pem"
+          unset INPUT_RECIPIENT
+          "$ssl" cms -decrypt -binary -inform DER -in input.cms -inkey "$work/input.pem" -out "$work/input.zip" 2>/dev/null
+          rm -f "$work/input.pem"
+          mkdir "$work/output" "$work/project"
+          unzip -q "$work/input.zip" -d "$work/project" >"$work/output/build.log" 2>&1
+          result=0
+          (cd "$work/project"; bash private-build.sh "$ssl" "$work/output") >>"$work/output/build.log" 2>&1 || result=$?
+          printf '%s\n' "$result" > "$work/output/status"
+          tar -czf "$work/result.tar.gz" -C "$work/output" .
+          "$ssl" cms -encrypt -binary -aes-256-gcm -stream -outform DER -in "$work/result.tar.gz" -out "$GITHUB_WORKSPACE/result.cms" "$GITHUB_WORKSPACE/output-cert.pem"
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-mac-output
+          path: result.cms
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Report build status
+        if: steps.build.outputs.result != '0'
+        run: exit 1
